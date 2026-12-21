@@ -59,22 +59,46 @@ setup — install, enable, forge.
 
 House mode is rate-limited and daily-capped, and the author can switch it
 off at any time. If you would rather run on your own credits, switch
-**Mode** to `own` in the module settings and fill in your own Anthropic
-key as described below; the module then calls the API directly from your
-machine.
+**Mode** to `own` in the module settings and fill in your own provider
+and key as described below; the module then calls the API directly from
+your machine.
 
 ## One-time setup (GM only, own mode)
 
 Open **Settings → Module Settings → DCC Mob Forge** and fill in:
 
-- **Anthropic API Key** — your own key. It is a client-scoped setting: it
-  is stored only in your browser profile on your machine, never in the
-  world data and never shown to players.
-- **LLM Model** — defaults to `claude-sonnet-5`; any current Anthropic
-  model id works.
+- **LLM Provider** — Anthropic, OpenAI, or a custom OpenAI-compatible
+  endpoint (see the next section).
+- The key and model for the provider you picked. Keys are client-scoped
+  settings: stored only in your browser profile on your machine, never
+  in the world data and never shown to players. For Anthropic that is
+  the **Anthropic API Key** and **Anthropic Model** (defaults to
+  `claude-sonnet-5`; any current Anthropic model id works).
 
 Nothing is sent anywhere until you forge a mob. Each forge costs a small
-amount of Anthropic credit (one short generation).
+amount of credit with your provider (one short generation).
+
+## Choosing your own LLM (own-key mode)
+
+In own mode the **LLM Provider** setting decides who builds the stat
+block. The prompt and the stat-block contract are the same for all
+three — only the API called changes:
+
+- **Anthropic** — the Anthropic API, with your **Anthropic API Key** and
+  **Anthropic Model** (`claude-sonnet-5` by default).
+- **OpenAI** — the OpenAI API, with your **OpenAI API Key** and
+  **OpenAI Model** (`gpt-4o` by default). The module asks for a JSON
+  object reply, so pick a model that supports JSON mode.
+- **Custom** — any OpenAI-compatible endpoint: a local Ollama or
+  LM Studio server, or another hosted API that speaks the same chat
+  completions protocol. Set the **Custom Base URL** (for example
+  `http://localhost:11434/v1` for Ollama — the module appends
+  `/chat/completions`), the **Custom Model** name exactly as your
+  endpoint knows it, and the **Custom API Key** only if the endpoint
+  requires one; many local servers need no key at all.
+
+House mode is unaffected by this setting — it always uses the author's
+hosted service.
 
 ## Use
 
