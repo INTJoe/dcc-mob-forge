@@ -47,7 +47,7 @@ Hooks.once("init", () => {
     ...base,
     name: "Mode: house or own",
     default: "house",
-    hint: "\"house\" (default) uses the author's hosted service - no keys needed, works out of the box. \"own\" calls the Anthropic API directly with the key below."
+    hint: "\"house\" (default) uses the author's hosted service - no keys needed, works out of the box. \"own\" calls the LLM provider chosen below directly, with your own key."
   });
   game.settings.register(MODULE_ID, "houseEndpoint", {
     ...base,
@@ -61,16 +61,53 @@ Hooks.once("init", () => {
     default: "af997e42c4729034",
     hint: "Turnstile token for the house service. It ships with the module; it is not a secret."
   });
+  game.settings.register(MODULE_ID, "llmProvider", {
+    ...base,
+    name: "DCCMOB.SettingProviderName",
+    default: "anthropic",
+    choices: {
+      anthropic: "DCCMOB.ProviderAnthropic",
+      openai: "DCCMOB.ProviderOpenAI",
+      custom: "DCCMOB.ProviderCustom"
+    },
+    hint: "DCCMOB.SettingProviderHint"
+  });
   game.settings.register(MODULE_ID, "anthropicKey", {
     ...base,
     name: "Anthropic API Key (GM only, stays on this machine)",
-    hint: "Used in \"own\" mode to build the stat block. Stored client-side for your user only."
+    hint: "Used in \"own\" mode with the Anthropic provider to build the stat block. Stored client-side for your user only."
   });
   game.settings.register(MODULE_ID, "anthropicModel", {
     ...base,
-    name: "LLM Model",
+    name: "Anthropic Model",
     default: "claude-sonnet-5",
     hint: "Any current Anthropic model id. Default: claude-sonnet-5."
+  });
+  game.settings.register(MODULE_ID, "openaiKey", {
+    ...base,
+    name: "DCCMOB.SettingOpenAIKeyName",
+    hint: "DCCMOB.SettingOpenAIKeyHint"
+  });
+  game.settings.register(MODULE_ID, "openaiModel", {
+    ...base,
+    name: "DCCMOB.SettingOpenAIModelName",
+    default: "gpt-4o",
+    hint: "DCCMOB.SettingOpenAIModelHint"
+  });
+  game.settings.register(MODULE_ID, "customBaseUrl", {
+    ...base,
+    name: "DCCMOB.SettingCustomBaseUrlName",
+    hint: "DCCMOB.SettingCustomBaseUrlHint"
+  });
+  game.settings.register(MODULE_ID, "customApiKey", {
+    ...base,
+    name: "DCCMOB.SettingCustomApiKeyName",
+    hint: "DCCMOB.SettingCustomApiKeyHint"
+  });
+  game.settings.register(MODULE_ID, "customModel", {
+    ...base,
+    name: "DCCMOB.SettingCustomModelName",
+    hint: "DCCMOB.SettingCustomModelHint"
   });
 });
 
@@ -186,10 +223,23 @@ function normalizeMob(parsed, kind, floor) {
   };
 }
 
-async function generateWithLLM(promptText, kind, floor, nameField) {
+/** The own-mode provider: "anthropic" (default), "openai", or "custom". */
+function llmProvider() {
+  const p = (setting("llmProvider") || "anthropic").toString().trim().toLowerCase();
+  return (p === "openai" || p === "custom") ? p : "anthropic";
+}
+
+/** Pull the JSON object out of a model's reply text and parse it. */
+function parseMobJSON(text) {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end < 0) throw new Error("LLM did not return JSON: " + text.slice(0, 200));
+  return JSON.parse(text.slice(start, end + 1));
+}
+
+async function callAnthropic(user) {
   const apiKey = setting("anthropicKey");
-  let user = "Kind: " + kind + "\nFloor: " + floor + "\n" + promptText;
-  if (nameField) user += "\nName: " + nameField;
+  if (!apiKey) throw new Error(game.i18n.localize("DCCMOB.NoKeys"));
   const resp = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
     headers: {
@@ -211,14 +261,81 @@ async function generateWithLLM(promptText, kind, floor, nameField) {
   }
   const data = await resp.json();
   const text = (data.content || []).filter(b => b.type === "text").map(b => b.text).join("");
-  const start = text.indexOf("{");
-  const end = text.lastIndexOf("}");
-  if (start < 0 || end < 0) throw new Error("LLM did not return JSON: " + text.slice(0, 200));
-  return JSON.parse(text.slice(start, end + 1));
+  return parseMobJSON(text);
+}
+
+/**
+ * OpenAI-style chat completions call, shared by the OpenAI provider and by
+ * custom OpenAI-compatible endpoints (Ollama, LM Studio, and friends).
+ * jsonMode asks the API for a JSON object reply; custom endpoints are not
+ * guaranteed to support it, so they are called without it - the prompt
+ * already demands JSON only, and parseMobJSON extracts it either way.
+ */
+async function callChatCompletions(url, apiKey, model, user, jsonMode) {
+  const headers = { "Content-Type": "application/json" };
+  if (apiKey) headers["Authorization"] = "Bearer " + apiKey;
+  const payload = {
+    model,
+    messages: [
+      { role: "system", content: SYSTEM_PROMPT },
+      { role: "user", content: user }
+    ]
+  };
+  if (jsonMode) payload.response_format = { type: "json_object" };
+  const resp = await fetch(url, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload)
+  });
+  if (!resp.ok) {
+    const body = await resp.text().catch(() => "");
+    throw new Error("LLM request failed (" + resp.status + "): " + body.slice(0, 300));
+  }
+  const data = await resp.json();
+  const text = data?.choices?.[0]?.message?.content || "";
+  return parseMobJSON(text);
+}
+
+/**
+ * Own mode: build the mob with the provider chosen in the settings. Every
+ * provider gets the identical system prompt and user text, and every reply
+ * flows through the same normalizeMob gate in forgeMob.
+ */
+async function generateWithLLM(promptText, kind, floor, nameField) {
+  let user = "Kind: " + kind + "\nFloor: " + floor + "\n" + promptText;
+  if (nameField) user += "\nName: " + nameField;
+  const provider = llmProvider();
+  if (provider === "openai") {
+    const apiKey = setting("openaiKey");
+    if (!apiKey) throw new Error(game.i18n.localize("DCCMOB.NoOpenAIKey"));
+    return callChatCompletions(
+      "https://api.openai.com/v1/chat/completions",
+      apiKey,
+      setting("openaiModel") || "gpt-4o",
+      user,
+      true
+    );
+  }
+  if (provider === "custom") {
+    const baseUrl = (setting("customBaseUrl") || "").toString().trim().replace(/\/+$/, "");
+    if (!baseUrl) throw new Error(game.i18n.localize("DCCMOB.NoCustomBaseUrl"));
+    const model = (setting("customModel") || "").toString().trim();
+    if (!model) throw new Error(game.i18n.localize("DCCMOB.NoCustomModel"));
+    return callChatCompletions(
+      baseUrl + "/chat/completions",
+      (setting("customApiKey") || "").toString().trim(),
+      model,
+      user,
+      false
+    );
+  }
+  return callAnthropic(user);
 }
 
 async function houseMob(promptText, kind, floor) {
-  const resp = await fetch(setting("houseEndpoint"), {
+  const endpoint = (setting("houseEndpoint") || "").toString().trim();
+  if (!endpoint) throw new Error("House service: no endpoint is set in the module settings.");
+  const resp = await fetch(endpoint, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -281,6 +398,7 @@ async function createNativeMob(data) {
       showNotesInChat: true
     }
   });
+  if (!actor) throw new Error("Foundry did not create the mob actor.");
   if (data.attacks.length) {
     await actor.createEmbeddedDocuments("Item", data.attacks.map(a => ({
       name: a.name,
@@ -394,6 +512,10 @@ async function safeDelete(message) {
 function bindCardButtons(message, element) {
   const root = element instanceof HTMLElement ? element : element?.[0];
   if (!root) return;
+  // Both the v12 and v13 chat-render hooks are registered below; if both
+  // fire for the same render, bind only once so clicks never run twice.
+  if (root.dataset?.dccMobBound) return;
+  root.dataset.dccMobBound = "1";
   const data = message.getFlag(MODULE_ID, FLAG);
   if (!data) return;
   root.querySelectorAll("[data-dccmob]").forEach(btn => {
@@ -427,17 +549,28 @@ Hooks.on("renderChatMessage", (message, html) => bindCardButtons(message, html))
 /* --------------------------------- workflow ---------------------------------- */
 
 async function forgeMob(promptText, kind, floor, nameField) {
-  const mode = setting("mode") || "house";
-  if (mode !== "house" && !setting("anthropicKey")) {
-    ui.notifications.error(game.i18n.localize("DCCMOB.NoKeys"));
-    return;
+  // The mode setting is free text; forgive capitalisation and stray spaces.
+  const mode = (setting("mode") || "house").toString().trim().toLowerCase() === "own" ? "own" : "house";
+  if (mode !== "house") {
+    // Fail fast with a named setting before the "working" note goes up;
+    // generateWithLLM re-checks the same things as a backstop.
+    const provider = llmProvider();
+    let missing = null;
+    if (provider === "anthropic" && !setting("anthropicKey")) missing = "DCCMOB.NoKeys";
+    else if (provider === "openai" && !setting("openaiKey")) missing = "DCCMOB.NoOpenAIKey";
+    else if (provider === "custom" && !(setting("customBaseUrl") || "").toString().trim()) missing = "DCCMOB.NoCustomBaseUrl";
+    else if (provider === "custom" && !(setting("customModel") || "").toString().trim()) missing = "DCCMOB.NoCustomModel";
+    if (missing) {
+      ui.notifications.error(game.i18n.localize(missing));
+      return;
+    }
   }
   const note = ui.notifications.info(game.i18n.localize("DCCMOB.Working"), { permanent: true });
   try {
     const raw = mode === "house"
       ? await houseMob(promptText, kind, floor)
       : await generateWithLLM(promptText, kind, floor, nameField);
-    const data = normalizeMob(raw, KIND_IDS.includes(raw?.kind) ? raw.kind : kind, Number.isFinite(raw?.floor) ? raw.floor : floor);
+    const data = normalizeMob(raw, KIND_IDS.includes(raw?.kind) ? raw.kind : kind, clampInt(raw?.floor, 1, 20, floor));
     if (nameField) data.name = nameField;
     if (game.system.id === TARGET_SYSTEM_ID) {
       data.native = true;
@@ -489,6 +622,7 @@ async function openMobDialog() {
     const floor = Number.isFinite(floorParsed) ? Math.min(20, Math.max(1, floorParsed)) : 1;
     const name = (scope.querySelector?.("input[name='name']")?.value || "").trim();
     if (prompt) forgeMob(prompt, kind, floor, name);
+    else ui.notifications.warn(game.i18n.localize("DCCMOB.NoPrompt"));
   };
 
   const DialogV2 = foundry.applications?.api?.DialogV2;
