@@ -638,7 +638,9 @@ async function openMobDialog() {
       rejectClose: false
     }).catch(() => {});
   } else {
-    new Dialog({
+    const LegacyDialog = foundry.appv1?.api?.Dialog ?? globalThis.Dialog;
+    if (!LegacyDialog) { console.error(MODULE_ID + " | no dialog class available"); return; }
+    new LegacyDialog({
       title: game.i18n.localize("DCCMOB.Title"),
       content,
       buttons: {
