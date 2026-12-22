@@ -2,6 +2,11 @@
 
 ![Crawler Terminal logo](logo.png)
 
+## About — in the author's own words
+
+The Dungeon Crawler Carl Mob Forge is the last part of the set of tools to help improve ingame wait times on creating Mobs on the fly. Where the other two modules celebrate the crawlers actions this one is meant to challenge them. The Game Master creates a creature description then picks what class of mob they are, mob, Heighborhood Boss, or Borough Boss, then sets the floor for the mob to be used on. The Forge will return with a fully stated mob with the details you need to run them. House mode runs with no keys, and own-key mode offers the same choice of Anthropic, OpenAI, or your own compatible endpoint. Example: "a raccoon drummer guarding a jazz club stage door" as a Neighborhood Boss came back as Rocco the Rhythm Bandit, level 8, with a trash-lid cymbal attack and a backstage brawler's temper.
+
+
 Describe a creature, pick its kind — Mob, Neighborhood Boss, or Borough
 Boss — and the floor it haunts. The LLM builds its full stat block in the
 style of the Dungeon Crawler Carl rulebook, and you get a card in chat:
